@@ -1,0 +1,86 @@
+# Two gateway instances behind nginx, sharing one Redis. Prometheus scrapes both gateways, Grafana shows them.
+#
+#   dashboard + API  http://localhost:8080
+#   Grafana          http://localhost:3000   (admin / admin)
+#   Prometheus       http://localhost:9090
+
+x-gateway: &gateway
+  build: .
+  depends_on:
+    redis:
+      condition: service_healthy
+    upstream:
+      condition: service_started
+  environment: &gateway-env
+    REDIS_HOST: redis
+    SAMPLE_UPSTREAM_URL: http://upstream:9000
+    GATEKEEPER_ADMIN_PASSWORD: ${GATEKEEPER_ADMIN_PASSWORD:-admin}
+    GATEKEEPER_JWT_SECRET: ${GATEKEEPER_JWT_SECRET:-local-dev-only-secret-change-me-0123456789}
+    GATEKEEPER_REDIS_FAILURE_MODE: ${GATEKEEPER_REDIS_FAILURE_MODE:-FAIL_OPEN}
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+    start_period: 20s
+
+services:
+  gateway-1:
+    <<: *gateway
+    environment:
+      <<: *gateway-env
+      GATEKEEPER_INSTANCE_ID: gateway-1
+
+  gateway-2:
+    <<: *gateway
+    environment:
+      <<: *gateway-env
+      GATEKEEPER_INSTANCE_ID: gateway-2
+
+  nginx:
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      gateway-1:
+        condition: service_healthy
+      gateway-2:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  upstream:
+    build: ./sample-upstream
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - gateway-1
+      - gateway-2
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
