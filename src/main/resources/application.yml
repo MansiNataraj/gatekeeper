@@ -1,0 +1,75 @@
+spring:
+  application:
+    name: gatekeeper
+  threads:
+    virtual:
+      enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms
+      connect-timeout: 500ms
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: false
+
+gatekeeper:
+  instance-id: ${GATEKEEPER_INSTANCE_ID:local}
+  # fail-open: let traffic through unlimited when Redis is down. fail-closed: answer 503.
+  redis-failure-mode: ${GATEKEEPER_REDIS_FAILURE_MODE:FAIL_OPEN}
+  admin:
+    username: ${GATEKEEPER_ADMIN_USERNAME:admin}
+    password: ${GATEKEEPER_ADMIN_PASSWORD:}
+    jwt-secret: ${GATEKEEPER_JWT_SECRET:}
+  routes:
+    # Burst-friendly route: a key may burst to 20 requests, then sustain 2 per second.
+    - id: orders
+      path-prefix: /api/orders
+      upstream: ${SAMPLE_UPSTREAM_URL:http://localhost:9000}
+      key-limit:
+        algorithm: TOKEN_BUCKET
+        limit: 20
+        window-seconds: 10
+        burst: 20
+      user-limit:
+        algorithm: SLIDING_WINDOW
+        limit: 60
+        window-seconds: 60
+    # Strict route: exactly 10 per 10 seconds per key, with no boundary bursts. Fails closed.
+    - id: search
+      path-prefix: /api/search
+      upstream: ${SAMPLE_UPSTREAM_URL:http://localhost:9000}
+      failure-mode: FAIL_CLOSED
+      key-limit:
+        algorithm: SLIDING_WINDOW
+        limit: 10
+        window-seconds: 10
+    # Benchmark routes: limits high enough that the gateway itself is what gets measured.
+    - id: bench-token-bucket
+      path-prefix: /api/bench/token-bucket
+      upstream: ${SAMPLE_UPSTREAM_URL:http://localhost:9000}
+      key-limit:
+        algorithm: TOKEN_BUCKET
+        limit: 100000
+        window-seconds: 1
+    - id: bench-sliding-window
+      path-prefix: /api/bench/sliding-window
+      upstream: ${SAMPLE_UPSTREAM_URL:http://localhost:9000}
+      key-limit:
+        algorithm: SLIDING_WINDOW
+        limit: 2000
+        window-seconds: 1
